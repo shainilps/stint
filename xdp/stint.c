@@ -58,7 +58,7 @@ struct guard_event {
 
 struct {
     __uint(type, BPF_MAP_TYPE_LRU_HASH);
-    __uint(max_entries, 1024);
+    __uint(max_entries, 131072);
     __type(key, __u32);
     __type(value, struct bucket);
     __uint(pinning, LIBBPF_PIN_BY_NAME);
@@ -66,7 +66,7 @@ struct {
 
 struct {
     __uint(type, BPF_MAP_TYPE_LPM_TRIE);
-    __uint(max_entries, 1024);
+    __uint(max_entries, 65536);
     __type(key, struct lpm_key);
     __type(value, struct block);
     __uint(map_flags, BPF_F_NO_PREALLOC);

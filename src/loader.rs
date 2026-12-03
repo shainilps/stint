@@ -8,18 +8,41 @@ use aya::{
         links::{FdLink, PinnedLink},
     },
 };
+use clap::ValueEnum;
 
 use crate::maps::MAP_DIR;
 
 pub const LINK_PIN: &str = "/sys/fs/bpf/stint_link";
+const ATTACH_FILE: &str = "/run/stint/attach";
 
 const PROG: &str = "stint";
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum Mode {
+    Auto,
+    Native,
+    Generic,
+}
+
+pub struct Attached {
+    pub dev: String,
+    pub mode: String,
+}
 
 pub fn is_up() -> bool {
     Path::new(LINK_PIN).exists()
 }
 
-pub fn up(dev: &str) -> Result<()> {
+pub fn attached() -> Option<Attached> {
+    let s = fs::read_to_string(ATTACH_FILE).ok()?;
+    let (dev, mode) = s.trim().split_once(' ')?;
+    Some(Attached {
+        dev: dev.to_string(),
+        mode: mode.to_string(),
+    })
+}
+
+pub fn up(dev: &str, mode: Mode) -> Result<&'static str> {
     if is_up() {
         bail!("already up, run `stint down` first");
     }
@@ -38,14 +61,36 @@ pub fn up(dev: &str) -> Result<()> {
         .try_into()?;
     prog.load()?;
 
-    let link_id = prog
-        .attach(dev, XdpFlags::SKB_MODE)
-        .with_context(|| format!("can't attach XDP to `{dev}`"))?;
+    let (link_id, used) = match mode {
+        Mode::Native => (
+            prog.attach(dev, XdpFlags::DRV_MODE)
+                .with_context(|| format!("`{dev}` doesn't support native XDP"))?,
+            "native",
+        ),
+        Mode::Generic => (
+            prog.attach(dev, XdpFlags::SKB_MODE)
+                .with_context(|| format!("can't attach XDP to `{dev}`"))?,
+            "generic",
+        ),
+        Mode::Auto => match prog.attach(dev, XdpFlags::DRV_MODE) {
+            Ok(id) => (id, "native"),
+            Err(_) => (
+                prog.attach(dev, XdpFlags::SKB_MODE)
+                    .with_context(|| format!("can't attach XDP to `{dev}`"))?,
+                "generic",
+            ),
+        },
+    };
 
     let link: FdLink = prog.take_link(link_id)?.try_into()?;
     link.pin(LINK_PIN)?;
 
-    Ok(())
+    if let Some(dir) = Path::new(ATTACH_FILE).parent() {
+        fs::create_dir_all(dir)?;
+    }
+    fs::write(ATTACH_FILE, format!("{dev} {used}"))?;
+
+    Ok(used)
 }
 
 pub fn down() -> Result<()> {
@@ -55,5 +100,6 @@ pub fn down() -> Result<()> {
     if Path::new(MAP_DIR).exists() {
         fs::remove_dir_all(MAP_DIR)?;
     }
+    let _ = fs::remove_file(ATTACH_FILE);
     Ok(())
 }

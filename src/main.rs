@@ -23,6 +23,13 @@ enum Cmd {
     Up {
         #[arg(long, default_value = "lo")]
         dev: String,
+        #[arg(
+            long,
+            value_enum,
+            default_value_t = loader::Mode::Auto,
+            help = "XDP mode: auto tries native (in the driver) and falls back to generic (in the kernel stack)"
+        )]
+        mode: loader::Mode,
         #[arg(long, help = "Also start guard with its saved settings")]
         guard: bool,
     },
@@ -129,9 +136,9 @@ enum ConfigCmd {
 fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.cmd {
-        Cmd::Up { dev, guard } => {
-            loader::up(&dev)?;
-            println!("stint up on {dev}");
+        Cmd::Up { dev, mode, guard } => {
+            let used = loader::up(&dev, mode)?;
+            println!("stint up on {dev} ({used})");
             if guard {
                 guard::up()?;
             }
@@ -203,7 +210,10 @@ fn status() -> Result<()> {
     }
 
     maps::sweep()?;
-    println!("stint: up");
+    match loader::attached() {
+        Some(a) => println!("stint: up on {} ({})", a.dev, a.mode),
+        None => println!("stint: up"),
+    }
     println!("tracked IPs: {}", maps::buckets()?.keys().count());
     println!("blocked:     {}", maps::blocked()?.len());
     match guard::running_pid() {
