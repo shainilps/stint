@@ -1,0 +1,8 @@
+[package]
+name = "stint"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+aya = "0.13"
+clap = {version = "4", features = ["derive"] }

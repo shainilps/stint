@@ -19,10 +19,19 @@ struct {
     __uint(max_entries, 1024);
     __type(key, __u32);
     __type(value, struct bucket);
+    __uint(pinning, LIBBPF_PIN_BY_NAME);
 } token_bucket SEC(".maps");
 
+struct {
+    __uint(type, BPF_MAP_TYPE_HASH);
+    __uint(max_entries, 1024);
+    __type(key, __u32);
+    __type(value, __u8);
+    __uint(pinning, LIBBPF_PIN_BY_NAME);
+} blocklist SEC(".maps");
+
 SEC("xdp")
-int check(struct xdp_md *ctx) {
+int stint(struct xdp_md *ctx) {
 
     void *data = (void *)(long)ctx->data;
     void *data_end = (void *)(long)ctx->data_end;
@@ -40,6 +49,10 @@ int check(struct xdp_md *ctx) {
         return XDP_PASS;
 
     __u32 key = ip->saddr;
+
+    if (bpf_map_lookup_elem(&blocklist, &key))
+        return XDP_DROP;
+
     __u64 now = bpf_ktime_get_ns();
 
     struct bucket *b = bpf_map_lookup_elem(&token_bucket, &key);
@@ -77,7 +90,7 @@ int check(struct xdp_md *ctx) {
         pass = 1;
     }
 
-    b->tokens  = tokens;             
+    b->tokens = tokens;
     b->last_ns = last;
 
     return pass ? XDP_PASS : XDP_DROP;
