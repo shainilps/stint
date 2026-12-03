@@ -1,5 +1,6 @@
 use std::net::Ipv4Addr;
 
+use anyhow::{Context, Result};
 use aya::{
     Pod,
     maps::{HashMap, Map, MapData, MapError},
@@ -16,16 +17,17 @@ pub struct Bucket {
 
 unsafe impl aya::Pod for Bucket {}
 
-fn open(name: &str) -> Result<MapData, MapError> {
+fn open(name: &str) -> Result<MapData> {
     MapData::from_pin(format!("{MAP_DIR}/{name}"))
+        .with_context(|| format!("can't open map `{name}`, is stint up? (and running with sudo?)"))
 }
 
-pub fn buckets() -> Result<HashMap<MapData, u32, Bucket>, MapError> {
-    HashMap::try_from(Map::LruHashMap(open("token_bucket")?))
+pub fn buckets() -> Result<HashMap<MapData, u32, Bucket>> {
+    Ok(HashMap::try_from(Map::LruHashMap(open("token_bucket")?))?)
 }
 
-pub fn blocklist() -> Result<HashMap<MapData, u32, u8>, MapError> {
-    HashMap::try_from(Map::HashMap(open("blocklist")?))
+pub fn blocklist() -> Result<HashMap<MapData, u32, u8>> {
+    Ok(HashMap::try_from(Map::HashMap(open("blocklist")?))?)
 }
 
 pub fn ip(key: u32) -> Ipv4Addr {

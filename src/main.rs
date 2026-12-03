@@ -1,8 +1,9 @@
 mod loader;
 mod maps;
 
-use std::{error::Error, net::Ipv4Addr};
+use std::net::Ipv4Addr;
 
+use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 
 #[derive(Parser)]
@@ -34,7 +35,7 @@ enum Cmd {
     },
 }
 
-fn main() -> Result<(), Box<dyn Error>> {
+fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.cmd {
         Cmd::Up { dev } => {
@@ -55,14 +56,15 @@ fn main() -> Result<(), Box<dyn Error>> {
             Ok(())
         }
         Cmd::Unblock { ip } => {
-            maps::delete(&mut maps::blocklist()?, ip)?;
+            maps::delete(&mut maps::blocklist()?, ip)
+                .with_context(|| format!("{ip} is not blocked"))?;
             println!("unblocked {ip}");
             Ok(())
         }
     }
 }
 
-fn status() -> Result<(), Box<dyn Error>> {
+fn status() -> Result<()> {
     if !loader::is_up() {
         println!("stint: down");
         return Ok(());
@@ -74,7 +76,7 @@ fn status() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-fn list(blocklist: bool, bucket: bool) -> Result<(), Box<dyn Error>> {
+fn list(blocklist: bool, bucket: bool) -> Result<()> {
     let both = !blocklist && !bucket;
 
     if bucket || both {

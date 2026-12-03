@@ -1,5 +1,6 @@
-use std::{error::Error, fs, path::Path};
+use std::{fs, path::Path};
 
+use anyhow::{Context, Result, bail};
 use aya::{
     EbpfLoader,
     programs::{
@@ -18,9 +19,9 @@ pub fn is_up() -> bool {
     Path::new(LINK_PIN).exists()
 }
 
-pub fn up(dev: &str) -> Result<(), Box<dyn Error>> {
+pub fn up(dev: &str) -> Result<()> {
     if is_up() {
-        return Err("already up, run `stint down` first".into());
+        bail!("already up, run `stint down` first");
     }
     fs::create_dir_all(MAP_DIR)?;
 
@@ -33,11 +34,13 @@ pub fn up(dev: &str) -> Result<(), Box<dyn Error>> {
 
     let prog: &mut Xdp = bpf
         .program_mut(PROG)
-        .ok_or("program `stint` not found in stint.o")?
+        .context("program `stint` not found in stint.o")?
         .try_into()?;
     prog.load()?;
 
-    let link_id = prog.attach(dev, XdpFlags::SKB_MODE)?;
+    let link_id = prog
+        .attach(dev, XdpFlags::SKB_MODE)
+        .with_context(|| format!("can't attach XDP to `{dev}`"))?;
 
     let link: FdLink = prog.take_link(link_id)?.try_into()?;
     link.pin(LINK_PIN)?;
@@ -45,7 +48,7 @@ pub fn up(dev: &str) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-pub fn down() -> Result<(), Box<dyn Error>> {
+pub fn down() -> Result<()> {
     if is_up() {
         PinnedLink::from_pin(LINK_PIN)?.unpin()?;
     }
