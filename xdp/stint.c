@@ -5,13 +5,29 @@
 #include <linux/ip.h>
 
 #define NS_PER_SEC 1000000000ULL
-#define RATE 5ULL
-#define CAPACITY 10ULL
-#define FILL_NS (CAPACITY * NS_PER_SEC / RATE)
+#define DEFAULT_RATE 5ULL
+#define DEFAULT_CAPACITY 10ULL
 
 struct bucket {
     __u64 tokens;
     __u64 last_ns;
+};
+
+struct lpm_key {
+    __u32 prefixlen;
+    __u32 addr;
+};
+
+struct config {
+    __u64 rate;
+    __u64 capacity;
+};
+
+enum {
+    STAT_PASS,
+    STAT_RATE_LIMITED,
+    STAT_BLOCKED,
+    STAT_MAX,
 };
 
 struct {
@@ -23,12 +39,36 @@ struct {
 } token_bucket SEC(".maps");
 
 struct {
-    __uint(type, BPF_MAP_TYPE_HASH);
+    __uint(type, BPF_MAP_TYPE_LPM_TRIE);
     __uint(max_entries, 1024);
-    __type(key, __u32);
+    __type(key, struct lpm_key);
     __type(value, __u8);
+    __uint(map_flags, BPF_F_NO_PREALLOC);
     __uint(pinning, LIBBPF_PIN_BY_NAME);
 } blocklist SEC(".maps");
+
+struct {
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __uint(max_entries, 1);
+    __type(key, __u32);
+    __type(value, struct config);
+    __uint(pinning, LIBBPF_PIN_BY_NAME);
+} config SEC(".maps");
+
+struct {
+    __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
+    __uint(max_entries, STAT_MAX);
+    __type(key, __u32);
+    __type(value, __u64);
+    __uint(pinning, LIBBPF_PIN_BY_NAME);
+} stats SEC(".maps");
+
+static __always_inline int count(__u32 stat, int action) {
+    __u64 *v = bpf_map_lookup_elem(&stats, &stat);
+    if (v)
+        (*v)++;
+    return action;
+}
 
 SEC("xdp")
 int stint(struct xdp_md *ctx) {
@@ -50,41 +90,54 @@ int stint(struct xdp_md *ctx) {
 
     __u32 key = ip->saddr;
 
-    if (bpf_map_lookup_elem(&blocklist, &key))
-        return XDP_DROP;
+    struct lpm_key lk = { .prefixlen = 32, .addr = key };
+    if (bpf_map_lookup_elem(&blocklist, &lk))
+        return count(STAT_BLOCKED, XDP_DROP);
+
+    __u64 rate = DEFAULT_RATE;
+    __u64 cap = DEFAULT_CAPACITY;
+    __u32 zero = 0;
+    struct config *cfg = bpf_map_lookup_elem(&config, &zero);
+    if (cfg) {
+        if (cfg->rate)
+            rate = cfg->rate;
+        if (cfg->capacity)
+            cap = cfg->capacity;
+    }
+    __u64 fill_ns = cap * NS_PER_SEC / rate;
 
     __u64 now = bpf_ktime_get_ns();
 
     struct bucket *b = bpf_map_lookup_elem(&token_bucket, &key);
     if (!b) {
         struct bucket init = {};
-        init.tokens = CAPACITY;
+        init.tokens = cap;
         init.last_ns = now;
         bpf_map_update_elem(&token_bucket, &key, &init, BPF_NOEXIST);
 
         b = bpf_map_lookup_elem(&token_bucket, &key);
         if (!b)
-            return XDP_PASS;
+            return count(STAT_PASS, XDP_PASS);
     }
 
-    int pass = 0;
     __u64 tokens = b->tokens;
     __u64 last = b->last_ns;
 
     __u64 elapsed = now > last ? now - last : 0;
-    if (elapsed >= FILL_NS) {
-        tokens = CAPACITY;
+    if (elapsed >= fill_ns) {
+        tokens = cap;
         last = now;
     } else {
-        __u64 add = elapsed * RATE / NS_PER_SEC;
+        __u64 add = elapsed * rate / NS_PER_SEC;
         if (add > 0) {
             tokens += add;
-            if (tokens > CAPACITY)
-                tokens = CAPACITY;
-            last += add * NS_PER_SEC / RATE;
+            last += add * NS_PER_SEC / rate;
         }
     }
+    if (tokens > cap)
+        tokens = cap;
 
+    int pass = 0;
     if (tokens > 0) {
         tokens--;
         pass = 1;
@@ -93,7 +146,7 @@ int stint(struct xdp_md *ctx) {
     b->tokens = tokens;
     b->last_ns = last;
 
-    return pass ? XDP_PASS : XDP_DROP;
+    return pass ? count(STAT_PASS, XDP_PASS) : count(STAT_RATE_LIMITED, XDP_DROP);
 }
 
 char LICENSE[] SEC("license") = "MIT";

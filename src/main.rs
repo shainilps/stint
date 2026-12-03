@@ -1,10 +1,11 @@
+mod cidr;
 mod loader;
 mod maps;
 
-use std::net::Ipv4Addr;
-
-use anyhow::{Context, Result};
+use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};
+
+use cidr::Cidr;
 
 #[derive(Parser)]
 #[command(name = "stint", about = "XDP rate limiter")]
@@ -21,6 +22,14 @@ enum Cmd {
     },
     Down,
     Status,
+    Stats,
+    Config,
+    Set {
+        #[arg(long)]
+        rate: Option<u64>,
+        #[arg(long)]
+        capacity: Option<u64>,
+    },
     List {
         #[arg(long)]
         blocklist: bool,
@@ -28,10 +37,10 @@ enum Cmd {
         bucket: bool,
     },
     Block {
-        ip: Ipv4Addr,
+        cidr: Cidr,
     },
     Unblock {
-        ip: Ipv4Addr,
+        cidr: Cidr,
     },
 }
 
@@ -49,16 +58,18 @@ fn main() -> Result<()> {
             Ok(())
         }
         Cmd::Status => status(),
+        Cmd::Stats => stats(),
+        Cmd::Config => show_config(),
+        Cmd::Set { rate, capacity } => set(rate, capacity),
         Cmd::List { blocklist, bucket } => list(blocklist, bucket),
-        Cmd::Block { ip } => {
-            maps::add(&mut maps::blocklist()?, ip, 1u8)?;
-            println!("blocked {ip}");
+        Cmd::Block { cidr } => {
+            maps::block(cidr)?;
+            println!("blocked {cidr}");
             Ok(())
         }
-        Cmd::Unblock { ip } => {
-            maps::delete(&mut maps::blocklist()?, ip)
-                .with_context(|| format!("{ip} is not blocked"))?;
-            println!("unblocked {ip}");
+        Cmd::Unblock { cidr } => {
+            maps::unblock(cidr)?;
+            println!("unblocked {cidr}");
             Ok(())
         }
     }
@@ -72,8 +83,48 @@ fn status() -> Result<()> {
 
     println!("stint: up");
     println!("tracked IPs: {}", maps::buckets()?.keys().count());
-    println!("blocked IPs: {}", maps::blocklist()?.keys().count());
+    println!("blocked:     {}", maps::blocked()?.len());
     Ok(())
+}
+
+fn stats() -> Result<()> {
+    let pass = maps::stat(maps::STAT_PASS)?;
+    let rate_limited = maps::stat(maps::STAT_RATE_LIMITED)?;
+    let blocked = maps::stat(maps::STAT_BLOCKED)?;
+    let total = pass + rate_limited + blocked;
+
+    println!("{:<14} {:>12}", "passed", pass);
+    println!("{:<14} {:>12}", "rate-limited", rate_limited);
+    println!("{:<14} {:>12}", "blocked", blocked);
+    println!("{:<14} {:>12}", "total", total);
+    Ok(())
+}
+
+fn show_config() -> Result<()> {
+    let c = maps::read_config()?;
+    println!("rate:     {} tokens/sec", c.rate);
+    println!("capacity: {} tokens", c.capacity);
+    Ok(())
+}
+
+fn set(rate: Option<u64>, capacity: Option<u64>) -> Result<()> {
+    if rate.is_none() && capacity.is_none() {
+        bail!("nothing to set, use --rate and/or --capacity");
+    }
+    if rate == Some(0) || capacity == Some(0) {
+        bail!("rate and capacity must be > 0");
+    }
+
+    let mut c = maps::read_config()?;
+    if let Some(r) = rate {
+        c.rate = r;
+    }
+    if let Some(cap) = capacity {
+        c.capacity = cap;
+    }
+    maps::write_config(c)?;
+
+    show_config()
 }
 
 fn list(blocklist: bool, bucket: bool) -> Result<()> {
@@ -92,8 +143,8 @@ fn list(blocklist: bool, bucket: bool) -> Result<()> {
             println!();
         }
         println!("BLOCKED");
-        for key in maps::blocklist()?.keys() {
-            println!("{}", maps::ip(key?));
+        for cidr in maps::blocked()? {
+            println!("{cidr}");
         }
     }
 
