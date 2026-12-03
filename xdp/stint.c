@@ -30,6 +30,17 @@ enum {
     STAT_MAX,
 };
 
+enum {
+    REASON_RATE_LIMITED = 1,
+    REASON_BLOCKED = 2,
+};
+
+struct event {
+    __u64 ts;
+    __u32 ip;
+    __u32 reason;
+};
+
 struct {
     __uint(type, BPF_MAP_TYPE_LRU_HASH);
     __uint(max_entries, 1024);
@@ -63,11 +74,29 @@ struct {
     __uint(pinning, LIBBPF_PIN_BY_NAME);
 } stats SEC(".maps");
 
+struct {
+    __uint(type, BPF_MAP_TYPE_RINGBUF);
+    __uint(max_entries, 256 * 1024);
+    __uint(pinning, LIBBPF_PIN_BY_NAME);
+} events SEC(".maps");
+
 static __always_inline int count(__u32 stat, int action) {
     __u64 *v = bpf_map_lookup_elem(&stats, &stat);
     if (v)
         (*v)++;
     return action;
+}
+
+static __always_inline void emit(__u32 ip, __u32 reason) {
+    struct event *e = bpf_ringbuf_reserve(&events, sizeof(*e), 0);
+    if (!e)
+        return;
+
+    e->ts = bpf_ktime_get_ns();
+    e->ip = ip;
+    e->reason = reason;
+
+    bpf_ringbuf_submit(e, 0);
 }
 
 SEC("xdp")
@@ -91,8 +120,10 @@ int stint(struct xdp_md *ctx) {
     __u32 key = ip->saddr;
 
     struct lpm_key lk = { .prefixlen = 32, .addr = key };
-    if (bpf_map_lookup_elem(&blocklist, &lk))
+    if (bpf_map_lookup_elem(&blocklist, &lk)) {
+        emit(key, REASON_BLOCKED);
         return count(STAT_BLOCKED, XDP_DROP);
+    }
 
     __u64 rate = DEFAULT_RATE;
     __u64 cap = DEFAULT_CAPACITY;
@@ -145,6 +176,9 @@ int stint(struct xdp_md *ctx) {
 
     b->tokens = tokens;
     b->last_ns = last;
+
+    if (!pass)
+        emit(key, REASON_RATE_LIMITED);
 
     return pass ? count(STAT_PASS, XDP_PASS) : count(STAT_RATE_LIMITED, XDP_DROP);
 }

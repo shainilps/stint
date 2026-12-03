@@ -1,7 +1,7 @@
 use std::net::Ipv4Addr;
 
 use anyhow::{Context, Result};
-use aya::maps::{Array, HashMap, LpmTrie, Map, MapData, PerCpuArray};
+use aya::maps::{Array, HashMap, LpmTrie, Map, MapData, PerCpuArray, RingBuf};
 
 use crate::cidr::Cidr;
 
@@ -32,6 +32,26 @@ pub struct Config {
 
 unsafe impl aya::Pod for Config {}
 
+pub const REASON_RATE_LIMITED: u32 = 1;
+pub const REASON_BLOCKED: u32 = 2;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Event {
+    pub ts: u64,
+    pub ip: u32,
+    pub reason: u32,
+}
+
+impl Event {
+    pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
+        if bytes.len() < std::mem::size_of::<Self>() {
+            return None;
+        }
+        Some(unsafe { std::ptr::read_unaligned(bytes.as_ptr() as *const Self) })
+    }
+}
+
 fn open(name: &str) -> Result<MapData> {
     MapData::from_pin(format!("{MAP_DIR}/{name}"))
         .with_context(|| format!("can't open map `{name}`, is stint up? (and running with sudo?)"))
@@ -51,6 +71,10 @@ pub fn config() -> Result<Array<MapData, Config>> {
 
 pub fn stats() -> Result<PerCpuArray<MapData, u64>> {
     Ok(PerCpuArray::try_from(Map::PerCpuArray(open("stats")?))?)
+}
+
+pub fn events() -> Result<RingBuf<MapData>> {
+    Ok(RingBuf::try_from(Map::RingBuf(open("events")?))?)
 }
 
 pub fn ip(key: u32) -> Ipv4Addr {

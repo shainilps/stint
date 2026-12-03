@@ -23,12 +23,10 @@ enum Cmd {
     Down,
     Status,
     Stats,
-    Config,
-    Set {
-        #[arg(long)]
-        rate: Option<u64>,
-        #[arg(long)]
-        capacity: Option<u64>,
+    Watch,
+    Config {
+        #[command(subcommand)]
+        action: Option<ConfigCmd>,
     },
     List {
         #[arg(long)]
@@ -41,6 +39,16 @@ enum Cmd {
     },
     Unblock {
         cidr: Cidr,
+    },
+}
+
+#[derive(Subcommand)]
+enum ConfigCmd {
+    Set {
+        #[arg(long)]
+        rate: Option<u64>,
+        #[arg(long)]
+        capacity: Option<u64>,
     },
 }
 
@@ -59,8 +67,11 @@ fn main() -> Result<()> {
         }
         Cmd::Status => status(),
         Cmd::Stats => stats(),
-        Cmd::Config => show_config(),
-        Cmd::Set { rate, capacity } => set(rate, capacity),
+        Cmd::Watch => watch(),
+        Cmd::Config { action: None } => show_config(),
+        Cmd::Config {
+            action: Some(ConfigCmd::Set { rate, capacity }),
+        } => set(rate, capacity),
         Cmd::List { blocklist, bucket } => list(blocklist, bucket),
         Cmd::Block { cidr } => {
             maps::block(cidr)?;
@@ -98,6 +109,28 @@ fn stats() -> Result<()> {
     println!("{:<14} {:>12}", "blocked", blocked);
     println!("{:<14} {:>12}", "total", total);
     Ok(())
+}
+
+fn watch() -> Result<()> {
+    let mut ring = maps::events()?;
+    println!("watching drops, ctrl+c to stop");
+
+    loop {
+        while let Some(item) = ring.next() {
+            let Some(e) = maps::Event::from_bytes(&item) else {
+                continue;
+            };
+            let reason = match e.reason {
+                maps::REASON_BLOCKED => "blocked",
+                maps::REASON_RATE_LIMITED => "rate-limited",
+                _ => "unknown",
+            };
+            let secs = e.ts / 1_000_000_000;
+            let micros = (e.ts % 1_000_000_000) / 1_000;
+            println!("[{secs:>6}.{micros:06}]  {:<15}  {reason}", maps::ip(e.ip));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
 }
 
 fn show_config() -> Result<()> {
