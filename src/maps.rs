@@ -32,6 +32,26 @@ pub struct Config {
 
 unsafe impl aya::Pod for Config {}
 
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Block {
+    pub expiry: u64,
+    pub prefixlen: u32,
+    pub _pad: u32,
+}
+
+unsafe impl aya::Pod for Block {}
+
+impl Block {
+    pub fn remaining_secs(&self, now: u64) -> Option<u64> {
+        if self.expiry == 0 {
+            None
+        } else {
+            Some(self.expiry.saturating_sub(now) / 1_000_000_000)
+        }
+    }
+}
+
 pub const REASON_RATE_LIMITED: u32 = 1;
 pub const REASON_BLOCKED: u32 = 2;
 
@@ -61,7 +81,7 @@ pub fn buckets() -> Result<HashMap<MapData, u32, Bucket>> {
     Ok(HashMap::try_from(Map::LruHashMap(open("token_bucket")?))?)
 }
 
-pub fn blocklist() -> Result<LpmTrie<MapData, u32, u8>> {
+pub fn blocklist() -> Result<LpmTrie<MapData, u32, Block>> {
     Ok(LpmTrie::try_from(Map::LpmTrie(open("blocklist")?))?)
 }
 
@@ -81,8 +101,27 @@ pub fn ip(key: u32) -> Ipv4Addr {
     Ipv4Addr::from(key.to_ne_bytes())
 }
 
-pub fn block(cidr: Cidr) -> Result<()> {
-    Ok(blocklist()?.insert(&cidr.key(), 1u8, 0)?)
+pub fn now_ns() -> Result<u64> {
+    let uptime = std::fs::read_to_string("/proc/uptime").context("can't read /proc/uptime")?;
+    let secs: f64 = uptime
+        .split_whitespace()
+        .next()
+        .and_then(|s| s.parse().ok())
+        .context("can't parse /proc/uptime")?;
+    Ok((secs * 1_000_000_000.0) as u64)
+}
+
+pub fn block(cidr: Cidr, ttl_secs: Option<u64>) -> Result<()> {
+    let expiry = match ttl_secs {
+        None => 0,
+        Some(s) => now_ns()? + s * 1_000_000_000,
+    };
+    let value = Block {
+        expiry,
+        prefixlen: cidr.prefix as u32,
+        _pad: 0,
+    };
+    Ok(blocklist()?.insert(&cidr.key(), value, 0)?)
 }
 
 pub fn unblock(cidr: Cidr) -> Result<()> {
@@ -91,11 +130,29 @@ pub fn unblock(cidr: Cidr) -> Result<()> {
         .with_context(|| format!("{cidr} is not blocked"))
 }
 
-pub fn blocked() -> Result<Vec<Cidr>> {
+pub fn blocked() -> Result<Vec<(Cidr, Block)>> {
     blocklist()?
-        .keys()
-        .map(|k| Ok(Cidr::from_key(k?)))
+        .iter()
+        .map(|entry| {
+            let (k, v) = entry?;
+            Ok((Cidr::from_key(k), v))
+        })
         .collect()
+}
+
+pub fn sweep() -> Result<usize> {
+    let now = now_ns()?;
+    let expired: Vec<Cidr> = blocked()?
+        .into_iter()
+        .filter(|(_, b)| b.expiry != 0 && b.expiry <= now)
+        .map(|(c, _)| c)
+        .collect();
+
+    let mut map = blocklist()?;
+    for cidr in &expired {
+        map.remove(&cidr.key())?;
+    }
+    Ok(expired.len())
 }
 
 pub fn read_config() -> Result<Config> {

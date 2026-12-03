@@ -18,6 +18,12 @@ struct lpm_key {
     __u32 addr;
 };
 
+struct block {
+    __u64 expiry;
+    __u32 prefixlen;
+    __u32 _pad;
+};
+
 struct config {
     __u64 rate;
     __u64 capacity;
@@ -53,7 +59,7 @@ struct {
     __uint(type, BPF_MAP_TYPE_LPM_TRIE);
     __uint(max_entries, 1024);
     __type(key, struct lpm_key);
-    __type(value, __u8);
+    __type(value, struct block);
     __uint(map_flags, BPF_F_NO_PREALLOC);
     __uint(pinning, LIBBPF_PIN_BY_NAME);
 } blocklist SEC(".maps");
@@ -99,6 +105,23 @@ static __always_inline void emit(__u32 ip, __u32 reason) {
     bpf_ringbuf_submit(e, 0);
 }
 
+static __always_inline int is_blocked(__u32 ip) {
+    struct lpm_key lk = { .prefixlen = 32, .addr = ip };
+    __u64 now = bpf_ktime_get_boot_ns();
+
+    for (int i = 0; i < 33; i++) {
+        struct block *b = bpf_map_lookup_elem(&blocklist, &lk);
+        if (!b)
+            return 0;
+        if (b->expiry == 0 || now < b->expiry)
+            return 1;
+        if (b->prefixlen == 0)
+            return 0;
+        lk.prefixlen = b->prefixlen - 1;
+    }
+    return 0;
+}
+
 SEC("xdp")
 int stint(struct xdp_md *ctx) {
 
@@ -119,8 +142,7 @@ int stint(struct xdp_md *ctx) {
 
     __u32 key = ip->saddr;
 
-    struct lpm_key lk = { .prefixlen = 32, .addr = key };
-    if (bpf_map_lookup_elem(&blocklist, &lk)) {
+    if (is_blocked(key)) {
         emit(key, REASON_BLOCKED);
         return count(STAT_BLOCKED, XDP_DROP);
     }

@@ -1,4 +1,5 @@
 mod cidr;
+mod duration;
 mod loader;
 mod maps;
 
@@ -24,6 +25,12 @@ enum Cmd {
     Status,
     Stats,
     Watch,
+    #[command(
+        about = "Show the rate limit config, or change it with `config set`",
+        after_help = "Each source IP gets its own bucket of tokens. Every packet spends one token; \
+                      when the bucket is empty, packets from that IP are dropped.\n\
+                      The bucket refills at `rate` tokens per second, up to `capacity`."
+    )]
     Config {
         #[command(subcommand)]
         action: Option<ConfigCmd>,
@@ -34,8 +41,20 @@ enum Cmd {
         #[arg(long)]
         bucket: bool,
     },
+    #[command(
+        about = "Block an IP or CIDR range, permanently or for a while",
+        after_help = "Examples:\n  stint block 1.2.3.4\n  stint block 1.2.3.4 --for 10m\n  stint block 10.0.0.0/8 --for 1h30m\n\nBlocking something that is already blocked replaces its expiry."
+    )]
     Block {
+        #[arg(help = "IP (1.2.3.4) or CIDR range (10.0.0.0/8)")]
         cidr: Cidr,
+        #[arg(
+            long = "for",
+            value_name = "DURATION",
+            value_parser = duration::parse,
+            help = "How long to block: a number + unit (s, m, h, d, w), combinable like 1h30m. Leave out to block permanently"
+        )]
+        ttl: Option<u64>,
     },
     Unblock {
         cidr: Cidr,
@@ -44,10 +63,23 @@ enum Cmd {
 
 #[derive(Subcommand)]
 enum ConfigCmd {
+    #[command(
+        about = "Change the rate limit; takes effect immediately, no reload",
+        after_help = "Examples:\n  stint config set --rate 20\n  stint config set --capacity 50\n  stint config set --rate 100 --capacity 200\n\n\
+                      Sustained limit = rate packets/sec per IP. Short bursts of up to capacity packets are allowed."
+    )]
     Set {
-        #[arg(long)]
+        #[arg(
+            long,
+            value_name = "PER_SEC",
+            help = "Packets per second allowed per source IP (refill speed), default 5"
+        )]
         rate: Option<u64>,
-        #[arg(long)]
+        #[arg(
+            long,
+            value_name = "PACKETS",
+            help = "Max burst size per source IP (bucket size), default 10"
+        )]
         capacity: Option<u64>,
     },
 }
@@ -73,9 +105,13 @@ fn main() -> Result<()> {
             action: Some(ConfigCmd::Set { rate, capacity }),
         } => set(rate, capacity),
         Cmd::List { blocklist, bucket } => list(blocklist, bucket),
-        Cmd::Block { cidr } => {
-            maps::block(cidr)?;
-            println!("blocked {cidr}");
+        Cmd::Block { cidr, ttl } => {
+            maps::sweep()?;
+            maps::block(cidr, ttl)?;
+            match ttl {
+                Some(s) => println!("blocked {cidr} for {}", duration::format(s)),
+                None => println!("blocked {cidr} permanently"),
+            }
             Ok(())
         }
         Cmd::Unblock { cidr } => {
@@ -92,6 +128,7 @@ fn status() -> Result<()> {
         return Ok(());
     }
 
+    maps::sweep()?;
     println!("stint: up");
     println!("tracked IPs: {}", maps::buckets()?.keys().count());
     println!("blocked:     {}", maps::blocked()?.len());
@@ -135,8 +172,8 @@ fn watch() -> Result<()> {
 
 fn show_config() -> Result<()> {
     let c = maps::read_config()?;
-    println!("rate:     {} tokens/sec", c.rate);
-    println!("capacity: {} tokens", c.capacity);
+    println!("rate:     {} packets/sec per IP", c.rate);
+    println!("capacity: {} packets burst per IP", c.capacity);
     Ok(())
 }
 
@@ -175,9 +212,15 @@ fn list(blocklist: bool, bucket: bool) -> Result<()> {
         if both {
             println!();
         }
-        println!("BLOCKED");
-        for cidr in maps::blocked()? {
-            println!("{cidr}");
+        maps::sweep()?;
+        let now = maps::now_ns()?;
+        println!("{:<18} {}", "BLOCKED", "EXPIRES");
+        for (cidr, b) in maps::blocked()? {
+            let expires = match b.remaining_secs(now) {
+                None => "never".to_string(),
+                Some(s) => format!("in {}", duration::format(s)),
+            };
+            println!("{:<18} {expires}", cidr.to_string());
         }
     }
 
