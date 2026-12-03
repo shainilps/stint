@@ -1,7 +1,9 @@
 use std::net::Ipv4Addr;
 
 use anyhow::{Context, Result};
-use aya::maps::{Array, HashMap, LpmTrie, Map, MapData, PerCpuArray, RingBuf};
+use aya::maps::{
+    Array, HashMap, LpmTrie, Map, MapData, MapError, PerCpuArray, RingBuf, lpm_trie::Key,
+};
 
 use crate::cidr::Cidr;
 
@@ -19,6 +21,8 @@ pub const STAT_BLOCKED: u32 = 2;
 pub struct Bucket {
     pub tokens: u64,
     pub last_ns: u64,
+    pub pending_drops: u64,
+    pub last_report_ns: u64,
 }
 
 unsafe impl aya::Pod for Bucket {}
@@ -37,12 +41,23 @@ unsafe impl aya::Pod for Config {}
 pub struct Block {
     pub expiry: u64,
     pub prefixlen: u32,
-    pub _pad: u32,
+    pub origin: u32,
 }
 
 unsafe impl aya::Pod for Block {}
 
+pub const ORIGIN_MANUAL: u32 = 0;
+pub const ORIGIN_AUTO: u32 = 1;
+
 impl Block {
+    pub fn is_active(&self, now: u64) -> bool {
+        self.expiry == 0 || now < self.expiry
+    }
+
+    pub fn origin_name(&self) -> &'static str {
+        if self.origin == ORIGIN_AUTO { "auto" } else { "manual" }
+    }
+
     pub fn remaining_secs(&self, now: u64) -> Option<u64> {
         if self.expiry == 0 {
             None
@@ -64,6 +79,24 @@ pub struct Event {
 }
 
 impl Event {
+    pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
+        if bytes.len() < std::mem::size_of::<Self>() {
+            return None;
+        }
+        Some(unsafe { std::ptr::read_unaligned(bytes.as_ptr() as *const Self) })
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct GuardEvent {
+    pub ts: u64,
+    pub drops: u64,
+    pub ip: u32,
+    pub _pad: u32,
+}
+
+impl GuardEvent {
     pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
         if bytes.len() < std::mem::size_of::<Self>() {
             return None;
@@ -97,6 +130,10 @@ pub fn events() -> Result<RingBuf<MapData>> {
     Ok(RingBuf::try_from(Map::RingBuf(open("events")?))?)
 }
 
+pub fn guard_events() -> Result<RingBuf<MapData>> {
+    Ok(RingBuf::try_from(Map::RingBuf(open("guard_events")?))?)
+}
+
 pub fn ip(key: u32) -> Ipv4Addr {
     Ipv4Addr::from(key.to_ne_bytes())
 }
@@ -111,7 +148,7 @@ pub fn now_ns() -> Result<u64> {
     Ok((secs * 1_000_000_000.0) as u64)
 }
 
-pub fn block(cidr: Cidr, ttl_secs: Option<u64>) -> Result<()> {
+pub fn block(cidr: Cidr, ttl_secs: Option<u64>, origin: u32) -> Result<()> {
     let expiry = match ttl_secs {
         None => 0,
         Some(s) => now_ns()? + s * 1_000_000_000,
@@ -119,9 +156,31 @@ pub fn block(cidr: Cidr, ttl_secs: Option<u64>) -> Result<()> {
     let value = Block {
         expiry,
         prefixlen: cidr.prefix as u32,
-        _pad: 0,
+        origin,
     };
     Ok(blocklist()?.insert(&cidr.key(), value, 0)?)
+}
+
+pub fn active_block(ip: Ipv4Addr) -> Result<Option<Block>> {
+    let map = blocklist()?;
+    let now = now_ns()?;
+    let data = u32::from_ne_bytes(ip.octets());
+    let mut prefixlen = 32;
+
+    loop {
+        let b = match map.get(&Key::new(prefixlen, data), 0) {
+            Ok(b) => b,
+            Err(MapError::KeyNotFound) => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        if b.is_active(now) {
+            return Ok(Some(b));
+        }
+        if b.prefixlen == 0 {
+            return Ok(None);
+        }
+        prefixlen = b.prefixlen - 1;
+    }
 }
 
 pub fn unblock(cidr: Cidr) -> Result<()> {
@@ -144,7 +203,7 @@ pub fn sweep() -> Result<usize> {
     let now = now_ns()?;
     let expired: Vec<Cidr> = blocked()?
         .into_iter()
-        .filter(|(_, b)| b.expiry != 0 && b.expiry <= now)
+        .filter(|(_, b)| !b.is_active(now))
         .map(|(c, _)| c)
         .collect();
 

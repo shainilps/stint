@@ -7,3 +7,4 @@ edition = "2024"
 anyhow = "1"
 aya = "0.13"
 clap = {version = "4", features = ["derive"] }
+rusqlite = { version = "0.43.0", features = ["bundled"] }

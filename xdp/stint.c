@@ -11,6 +11,8 @@
 struct bucket {
     __u64 tokens;
     __u64 last_ns;
+    __u64 pending_drops;
+    __u64 last_report_ns;
 };
 
 struct lpm_key {
@@ -21,7 +23,7 @@ struct lpm_key {
 struct block {
     __u64 expiry;
     __u32 prefixlen;
-    __u32 _pad;
+    __u32 origin;
 };
 
 struct config {
@@ -45,6 +47,13 @@ struct event {
     __u64 ts;
     __u32 ip;
     __u32 reason;
+};
+
+struct guard_event {
+    __u64 ts;
+    __u64 drops;
+    __u32 ip;
+    __u32 _pad;
 };
 
 struct {
@@ -86,6 +95,12 @@ struct {
     __uint(pinning, LIBBPF_PIN_BY_NAME);
 } events SEC(".maps");
 
+struct {
+    __uint(type, BPF_MAP_TYPE_RINGBUF);
+    __uint(max_entries, 256 * 1024);
+    __uint(pinning, LIBBPF_PIN_BY_NAME);
+} guard_events SEC(".maps");
+
 static __always_inline int count(__u32 stat, int action) {
     __u64 *v = bpf_map_lookup_elem(&stats, &stat);
     if (v)
@@ -103,6 +118,30 @@ static __always_inline void emit(__u32 ip, __u32 reason) {
     e->reason = reason;
 
     bpf_ringbuf_submit(e, 0);
+}
+
+static __always_inline void report(struct bucket *b, __u32 ip, __u64 now) {
+    __u64 since = now > b->last_report_ns ? now - b->last_report_ns : 0;
+
+    if (since > 2 * NS_PER_SEC)
+        b->pending_drops = 0;
+    b->pending_drops++;
+
+    if (since < NS_PER_SEC)
+        return;
+
+    struct guard_event *e = bpf_ringbuf_reserve(&guard_events, sizeof(*e), 0);
+    if (!e)
+        return;
+
+    e->ts = bpf_ktime_get_boot_ns();
+    e->drops = b->pending_drops;
+    e->ip = ip;
+    e->_pad = 0;
+    bpf_ringbuf_submit(e, 0);
+
+    b->pending_drops = 0;
+    b->last_report_ns = now;
 }
 
 static __always_inline int is_blocked(__u32 ip) {
@@ -199,8 +238,10 @@ int stint(struct xdp_md *ctx) {
     b->tokens = tokens;
     b->last_ns = last;
 
-    if (!pass)
+    if (!pass) {
         emit(key, REASON_RATE_LIMITED);
+        report(b, key, now);
+    }
 
     return pass ? count(STAT_PASS, XDP_PASS) : count(STAT_RATE_LIMITED, XDP_DROP);
 }

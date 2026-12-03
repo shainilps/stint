@@ -2,7 +2,7 @@ use std::{fmt, net::Ipv4Addr, str::FromStr};
 
 use aya::maps::lpm_trie::Key;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Cidr {
     pub addr: Ipv4Addr,
     pub prefix: u8,
@@ -19,6 +19,10 @@ impl Cidr {
 
     pub fn key(&self) -> Key<u32> {
         Key::new(self.prefix as u32, u32::from_ne_bytes(self.addr.octets()))
+    }
+
+    pub fn contains(&self, ip: Ipv4Addr) -> bool {
+        Self::new(ip, self.prefix).addr == self.addr
     }
 
     pub fn from_key(key: Key<u32>) -> Self {

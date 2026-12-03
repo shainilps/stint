@@ -1,5 +1,7 @@
 mod cidr;
+mod db;
 mod duration;
+mod guard;
 mod loader;
 mod maps;
 
@@ -7,6 +9,7 @@ use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};
 
 use cidr::Cidr;
+use guard::SetOpts;
 
 #[derive(Parser)]
 #[command(name = "stint", about = "XDP rate limiter")]
@@ -59,6 +62,43 @@ enum Cmd {
     Unblock {
         cidr: Cidr,
     },
+    #[command(
+        about = "Auto-ban daemon: show status and settings, `guard up` / `guard down` to start and stop",
+        after_help = "guard reads per-IP drop reports from the kernel. When an IP racks up more than \
+                      `threshold` drops within `window`, it is banned for the next step of `bans`.\n\
+                      Bans live in the kernel blocklist and expire on their own, even if guard stops.\n\
+                      Offense history is kept in /var/lib/stint/stint.db."
+    )]
+    Guard {
+        #[command(subcommand)]
+        action: Option<GuardCmd>,
+    },
+}
+
+#[derive(Subcommand)]
+enum GuardCmd {
+    #[command(about = "Start guard in the background with the saved settings")]
+    Up,
+    #[command(about = "Stop guard")]
+    Down,
+    #[command(
+        about = "Change guard settings; a running guard picks them up within 10s",
+        after_help = "Examples:\n  stint guard set --threshold 100\n  stint guard set --window 30s\n  stint guard set --bans 5m,1h,1d --forgive 7d\n\n\
+                      Defaults: threshold 50, window 10s, bans 1m,10m,1h,1d, forgive 24h."
+    )]
+    Set(SetOpts),
+    #[command(about = "Never auto-ban this IP or CIDR range")]
+    Allow {
+        #[arg(help = "IP (1.2.3.4) or CIDR range (10.0.0.0/8)")]
+        cidr: Cidr,
+    },
+    #[command(about = "Remove an IP or CIDR range from the allowlist")]
+    Disallow {
+        #[arg(help = "IP (1.2.3.4) or CIDR range (10.0.0.0/8)")]
+        cidr: Cidr,
+    },
+    #[command(hide = true)]
+    Run,
 }
 
 #[derive(Subcommand)]
@@ -93,6 +133,9 @@ fn main() -> Result<()> {
             Ok(())
         }
         Cmd::Down => {
+            if guard::down()? {
+                println!("guard down");
+            }
             loader::down()?;
             println!("stint down");
             Ok(())
@@ -107,7 +150,7 @@ fn main() -> Result<()> {
         Cmd::List { blocklist, bucket } => list(blocklist, bucket),
         Cmd::Block { cidr, ttl } => {
             maps::sweep()?;
-            maps::block(cidr, ttl)?;
+            maps::block(cidr, ttl, maps::ORIGIN_MANUAL)?;
             match ttl {
                 Some(s) => println!("blocked {cidr} for {}", duration::format(s)),
                 None => println!("blocked {cidr} permanently"),
@@ -119,6 +162,32 @@ fn main() -> Result<()> {
             println!("unblocked {cidr}");
             Ok(())
         }
+        Cmd::Guard { action: None } => guard::status(),
+        Cmd::Guard {
+            action: Some(GuardCmd::Up),
+        } => guard::up(),
+        Cmd::Guard {
+            action: Some(GuardCmd::Down),
+        } => {
+            if guard::down()? {
+                println!("guard down");
+            } else {
+                println!("guard was not running");
+            }
+            Ok(())
+        }
+        Cmd::Guard {
+            action: Some(GuardCmd::Set(opts)),
+        } => guard::set(opts),
+        Cmd::Guard {
+            action: Some(GuardCmd::Allow { cidr }),
+        } => guard::allow(cidr),
+        Cmd::Guard {
+            action: Some(GuardCmd::Disallow { cidr }),
+        } => guard::disallow(cidr),
+        Cmd::Guard {
+            action: Some(GuardCmd::Run),
+        } => guard::run(),
     }
 }
 
@@ -132,6 +201,10 @@ fn status() -> Result<()> {
     println!("stint: up");
     println!("tracked IPs: {}", maps::buckets()?.keys().count());
     println!("blocked:     {}", maps::blocked()?.len());
+    match guard::running_pid() {
+        Some(pid) => println!("guard:       running (pid {pid})"),
+        None => println!("guard:       not running"),
+    }
     Ok(())
 }
 
@@ -214,13 +287,13 @@ fn list(blocklist: bool, bucket: bool) -> Result<()> {
         }
         maps::sweep()?;
         let now = maps::now_ns()?;
-        println!("{:<18} {}", "BLOCKED", "EXPIRES");
+        println!("{:<18} {:<7} {}", "BLOCKED", "ORIGIN", "EXPIRES");
         for (cidr, b) in maps::blocked()? {
             let expires = match b.remaining_secs(now) {
                 None => "never".to_string(),
                 Some(s) => format!("in {}", duration::format(s)),
             };
-            println!("{:<18} {expires}", cidr.to_string());
+            println!("{:<18} {:<7} {expires}", cidr.to_string(), b.origin_name());
         }
     }
 
