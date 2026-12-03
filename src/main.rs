@@ -23,6 +23,8 @@ enum Cmd {
     Up {
         #[arg(long, default_value = "lo")]
         dev: String,
+        #[arg(long, help = "Also start guard with its saved settings")]
+        guard: bool,
     },
     Down,
     Status,
@@ -127,9 +129,12 @@ enum ConfigCmd {
 fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.cmd {
-        Cmd::Up { dev } => {
+        Cmd::Up { dev, guard } => {
             loader::up(&dev)?;
             println!("stint up on {dev}");
+            if guard {
+                guard::up()?;
+            }
             Ok(())
         }
         Cmd::Down => {
