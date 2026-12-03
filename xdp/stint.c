@@ -29,12 +29,14 @@ struct block {
 struct config {
     __u64 rate;
     __u64 capacity;
+    __u64 ipv6_pass;
 };
 
 enum {
     STAT_PASS,
     STAT_RATE_LIMITED,
     STAT_BLOCKED,
+    STAT_IPV6,
     STAT_MAX,
 };
 
@@ -171,6 +173,15 @@ int stint(struct xdp_md *ctx) {
     if ((void *)(eth + 1) > data_end)
         return XDP_PASS;
 
+    __u32 zero = 0;
+    struct config *cfg = bpf_map_lookup_elem(&config, &zero);
+
+    if (eth->h_proto == bpf_htons(ETH_P_IPV6)) {
+        if (cfg && cfg->ipv6_pass)
+            return XDP_PASS;
+        return count(STAT_IPV6, XDP_DROP);
+    }
+
     if (eth->h_proto != bpf_htons(ETH_P_IP))
         return XDP_PASS;
 
@@ -188,8 +199,6 @@ int stint(struct xdp_md *ctx) {
 
     __u64 rate = DEFAULT_RATE;
     __u64 cap = DEFAULT_CAPACITY;
-    __u32 zero = 0;
-    struct config *cfg = bpf_map_lookup_elem(&config, &zero);
     if (cfg) {
         if (cfg->rate)
             rate = cfg->rate;

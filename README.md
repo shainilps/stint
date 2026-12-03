@@ -28,6 +28,7 @@ stint unblock 10.0.0.0/8
 
 stint config
 stint config set --rate 20 --capacity 50
+stint config set --ipv6 pass       drop (default) | pass
 
 stint guard
 stint guard up / down
@@ -52,4 +53,4 @@ sudo stint up --guard
 
 ## limits
 
-- IPv4 only
+- IPv4 only, IPv6 is dropped by default

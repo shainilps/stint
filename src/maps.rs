@@ -15,6 +15,7 @@ pub const DEFAULT_CAPACITY: u64 = 10;
 pub const STAT_PASS: u32 = 0;
 pub const STAT_RATE_LIMITED: u32 = 1;
 pub const STAT_BLOCKED: u32 = 2;
+pub const STAT_IPV6: u32 = 3;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -32,6 +33,7 @@ unsafe impl aya::Pod for Bucket {}
 pub struct Config {
     pub rate: u64,
     pub capacity: u64,
+    pub ipv6_pass: u64,
 }
 
 unsafe impl aya::Pod for Config {}
@@ -219,6 +221,7 @@ pub fn read_config() -> Result<Config> {
     Ok(Config {
         rate: if c.rate == 0 { DEFAULT_RATE } else { c.rate },
         capacity: if c.capacity == 0 { DEFAULT_CAPACITY } else { c.capacity },
+        ipv6_pass: c.ipv6_pass,
     })
 }
 

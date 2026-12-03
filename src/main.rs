@@ -130,7 +130,19 @@ enum ConfigCmd {
             help = "Max burst size per source IP (bucket size), default 10"
         )]
         capacity: Option<u64>,
+        #[arg(
+            long,
+            value_enum,
+            help = "What to do with IPv6 traffic (not rate limited yet), default drop"
+        )]
+        ipv6: Option<Ipv6Policy>,
     },
+}
+
+#[derive(Clone, Copy, PartialEq, clap::ValueEnum)]
+enum Ipv6Policy {
+    Drop,
+    Pass,
 }
 
 fn main() -> Result<()> {
@@ -157,8 +169,8 @@ fn main() -> Result<()> {
         Cmd::Watch => watch(),
         Cmd::Config { action: None } => show_config(),
         Cmd::Config {
-            action: Some(ConfigCmd::Set { rate, capacity }),
-        } => set(rate, capacity),
+            action: Some(ConfigCmd::Set { rate, capacity, ipv6 }),
+        } => set(rate, capacity, ipv6),
         Cmd::List { blocklist, bucket } => list(blocklist, bucket),
         Cmd::Block { cidr, ttl } => {
             maps::sweep()?;
@@ -227,11 +239,13 @@ fn stats() -> Result<()> {
     let pass = maps::stat(maps::STAT_PASS)?;
     let rate_limited = maps::stat(maps::STAT_RATE_LIMITED)?;
     let blocked = maps::stat(maps::STAT_BLOCKED)?;
-    let total = pass + rate_limited + blocked;
+    let ipv6 = maps::stat(maps::STAT_IPV6)?;
+    let total = pass + rate_limited + blocked + ipv6;
 
     println!("{:<14} {:>12}", "passed", pass);
     println!("{:<14} {:>12}", "rate-limited", rate_limited);
     println!("{:<14} {:>12}", "blocked", blocked);
+    println!("{:<14} {:>12}", "ipv6 dropped", ipv6);
     println!("{:<14} {:>12}", "total", total);
     Ok(())
 }
@@ -262,12 +276,13 @@ fn show_config() -> Result<()> {
     let c = maps::read_config()?;
     println!("rate:     {} packets/sec per IP", c.rate);
     println!("capacity: {} packets burst per IP", c.capacity);
+    println!("ipv6:     {}", if c.ipv6_pass == 0 { "drop" } else { "pass" });
     Ok(())
 }
 
-fn set(rate: Option<u64>, capacity: Option<u64>) -> Result<()> {
-    if rate.is_none() && capacity.is_none() {
-        bail!("nothing to set, use --rate and/or --capacity");
+fn set(rate: Option<u64>, capacity: Option<u64>, ipv6: Option<Ipv6Policy>) -> Result<()> {
+    if rate.is_none() && capacity.is_none() && ipv6.is_none() {
+        bail!("nothing to set, use --rate, --capacity and/or --ipv6");
     }
     if rate == Some(0) || capacity == Some(0) {
         bail!("rate and capacity must be > 0");
@@ -279,6 +294,9 @@ fn set(rate: Option<u64>, capacity: Option<u64>) -> Result<()> {
     }
     if let Some(cap) = capacity {
         c.capacity = cap;
+    }
+    if let Some(p) = ipv6 {
+        c.ipv6_pass = (p == Ipv6Policy::Pass) as u64;
     }
     maps::write_config(c)?;
 
