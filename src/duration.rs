@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-or-later OR BSD-2-Clause
 pub fn parse(s: &str) -> Result<u64, String> {
     let mut total: u64 = 0;
     let mut num = String::new();

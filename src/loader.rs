@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-or-later OR BSD-2-Clause
 use std::{fs, path::Path};
 
 use anyhow::{Context, Result, bail};

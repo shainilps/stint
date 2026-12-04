@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-or-later OR BSD-2-Clause
 #include <linux/bpf.h>
 #include <bpf/bpf_endian.h>
 #include <bpf/bpf_helpers.h>
@@ -255,4 +256,4 @@ int stint(struct xdp_md *ctx) {
     return pass ? count(STAT_PASS, XDP_PASS) : count(STAT_RATE_LIMITED, XDP_DROP);
 }
 
-char LICENSE[] SEC("license") = "MIT";
+char LICENSE[] SEC("license") = "Dual BSD/GPL";

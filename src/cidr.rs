@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-or-later OR BSD-2-Clause
 use std::{fmt, net::Ipv4Addr, str::FromStr};
 
 use aya::maps::lpm_trie::Key;

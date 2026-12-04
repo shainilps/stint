@@ -64,3 +64,7 @@ Native XDP on veth, kernel 7.2, median of 3 runs ([full results](benchmark/resul
 ## limits
 
 - IPv4 only, IPv6 is dropped by default
+
+## license
+
+Dual-licensed under [GPL-2.0-or-later](LICENSE-GPL) or [BSD-2-Clause](LICENSE-BSD), your choice.
