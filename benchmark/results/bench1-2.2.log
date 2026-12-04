@@ -1,0 +1,52 @@
+setting up veth pair and attaching stint
+stint on bench0 (native mode), kernel 7.2.15-200.fc44.x86_64, levels [1, 2]
+
+== level 1: live traffic + bpf_stats, 4 senders, 5s per path
+  passed
+  rate-limited
+  blocked
+
+  path                sent       seen  ns/pkt  on path
+  passed        11,859,000  1,235,628    79.5   100.0%
+  rate-limited  14,125,000  9,973,036   115.3   100.0%
+  blocked       12,958,000  9,907,625   100.6   100.0%
+
+  sent    = packets the Python senders handed to the kernel
+  seen    = times the XDP program ran (bpf_stats run_cnt)
+  ns/pkt  = average time inside the XDP program, real packets
+  on path = share of seen packets that took the expected path
+
+== level 2: micro, BPF_PROG_TEST_RUN, 1,000,000 runs x 5 rounds per case
+  pass
+  rate-limited
+  blocked
+  blocked, +1,000 other entries
+  blocked, +10,000 other entries
+  blocked, +50,000 other entries
+  pass, 1 expired overlaps
+  pass, 2 expired overlaps
+  pass, 4 expired overlaps
+  pass, 8 expired overlaps
+  pass, 16 expired overlaps
+  pass, 32 expired overlaps
+
+  case                            ns/pkt      range  path
+  pass                                60      59-65    ok
+  rate-limited                        62      62-64    ok
+  blocked                             37      37-38    ok
+  blocked, +1,000 other entries       41      40-41    ok
+  blocked, +10,000 other entries      41      40-42    ok
+  blocked, +50,000 other entries      41      40-42    ok
+  pass, 1 expired overlaps            72      72-73    ok
+  pass, 2 expired overlaps            83      81-84    ok
+  pass, 4 expired overlaps           118    117-120    ok
+  pass, 8 expired overlaps           224    223-247    ok
+  pass, 16 expired overlaps          717    707-721    ok
+  pass, 32 expired overlaps         2603  2602-2629    ok
+
+  ns/pkt = median of 5 rounds, same crafted packet every run, no network involved
+  range  = fastest and slowest round
+  path   = ok if the program returned what that case expects (PASS or DROP)
+  +N other entries:   blocklist size, does the LPM lookup slow down as it grows?
+  K expired overlaps: K expired entries stacked over the IP, is_blocked does K+1 lookups
+tearing down

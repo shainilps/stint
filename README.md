@@ -51,6 +51,16 @@ sudo stint up --guard
 ./test/actors.py
 ```
 
+## benchmark
+
+Native XDP on veth, kernel 7.2, median of 3 runs ([full results](benchmark/results/SUMMARY.md)):
+
+- 37–63 ns per packet in the program, ~100–115 ns on live traffic
+- blocked is the cheapest path (37 ns), it exits before the token bucket
+- blocklist size doesn't matter: 50k entries cost the same as 1k (41 ns)
+- overlapping expired blocks cost ~K² lookups: 0–2 in practice (60–83 ns), 32 stacked is 2.6 µs
+- max packets/sec not measured yet
+
 ## limits
 
 - IPv4 only, IPv6 is dropped by default
